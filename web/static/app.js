@@ -51,6 +51,171 @@
 })();
 
 (() => {
+  const accountKey = "momo-offline-account";
+  const readAccount = () => {
+    try { return localStorage.getItem(accountKey); } catch { return null; }
+  };
+  const rememberAccount = (account) => {
+    try {
+      if (account === null) localStorage.removeItem(accountKey);
+      else localStorage.setItem(accountKey, account);
+    } catch {
+      // The current page can still save trips if IndexedDB is available.
+    }
+  };
+
+  const offlineLink = document.querySelector("[data-offline-link]");
+  if (offlineLink && readAccount() !== null) offlineLink.hidden = false;
+  let signedOut = false;
+  document.querySelectorAll('form[action="/logout"]').forEach((form) => {
+    form.addEventListener("submit", () => {
+      signedOut = true;
+      rememberAccount(null);
+    });
+  });
+
+  const actions = document.querySelector("[data-trip-account]");
+  if (!actions) return;
+  const onlinePage = actions.dataset.tripAccount !== "";
+  const account = onlinePage ? actions.dataset.tripAccount : readAccount();
+  const status = document.querySelector("[data-trip-status]");
+  const signin = document.querySelector("[data-trip-signin]");
+  if (account === null) {
+    status.textContent = "Open Momo and sign in online once to enable offline logging.";
+    signin.textContent = "Sign in";
+    signin.hidden = false;
+    return;
+  }
+
+  if (!window.isSecureContext || typeof indexedDB === "undefined") {
+    if (!onlinePage) status.textContent = "Offline logging isn't available in this browser.";
+    return;
+  }
+  if (onlinePage) rememberAccount(account);
+  const supportsBackgroundSync = "ServiceWorkerRegistration" in window &&
+    "sync" in ServiceWorkerRegistration.prototype;
+  if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
+
+  let running = false;
+  let retryAt = 0;
+  let saveError = false;
+  const refreshHistory = async () => {
+    const history = document.querySelector(".home-grid");
+    if (!history) return;
+    try {
+      const response = await fetch("/", { redirect: "error" });
+      if (!response.ok) return;
+      const page = new DOMParser().parseFromString(await response.text(), "text/html");
+      const updated = page.querySelector(".home-grid");
+      if (updated) history.replaceWith(updated);
+    } catch {
+      // Trips are already saved; only the history is stale.
+    }
+  };
+  const showResult = async (result) => {
+    const count = (await tripQueue.pending(account)).length;
+    signin.hidden = result.status !== "signin" || !count;
+    if (!saveError) {
+      if (count) {
+        const pending = `${count} ${count === 1 ? "trip" : "trips"} saved on this device.`;
+        const message = {
+          signin: "Sign in again to sync.",
+          rejected: "The server couldn't accept a trip.",
+          saved: "Sync pending.",
+          retry: supportsBackgroundSync ? "Waiting to sync." : "Reopen Momo when you're back online to sync.",
+        }[result.status];
+        status.textContent = `${pending} ${message}`;
+      } else if (result.sent) {
+        status.textContent = "All trips synced.";
+      }
+    }
+    if (result.sent) void refreshHistory();
+  };
+  const requestBackgroundSync = () => {
+    if (!supportsBackgroundSync) return;
+    navigator.serviceWorker.ready.then((registration) =>
+      registration.sync.register(tripQueue.syncTag + account)).catch(() => {});
+  };
+  const trySync = async () => {
+    if (signedOut || running || Date.now() < retryAt) return;
+    running = true;
+    try {
+      if (!navigator.onLine) {
+        if ((await tripQueue.pending(account)).length) {
+          await showResult({ status: "retry" });
+          requestBackgroundSync();
+        }
+        return;
+      }
+      const result = await tripQueue.sync(account);
+      retryAt = result.retryAt || 0;
+      await showResult(result);
+      if (result.status === "retry" && !retryAt) requestBackgroundSync();
+    } catch {
+      if (!onlinePage) status.textContent = "Couldn't read trips saved on this device.";
+    } finally {
+      running = false;
+    }
+  };
+
+  const initialize = async () => {
+    try {
+      await tripQueue.open();
+    } catch {
+      if (!onlinePage) status.textContent = "This browser couldn't open its offline storage.";
+      return;
+    }
+
+    actions.querySelectorAll("form").forEach((form) => {
+      const button = form.querySelector("button");
+      button.disabled = false;
+      form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const occurredAt = new Date().toISOString();
+        const bytes = crypto.getRandomValues(new Uint8Array(16));
+        const clientID = btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+        button.disabled = true;
+        try {
+          await tripQueue.add({
+            client_id: clientID, occurred_at: occurredAt, account_id: account,
+            has_poo: form.elements.has_poo.value === "true",
+          });
+          saveError = false;
+          // Hand off as soon as the write commits: a phone may lock before
+          // we learn whether its connection is healthy enough to upload.
+          requestBackgroundSync();
+          status.textContent = supportsBackgroundSync
+            ? "Trip saved on this device."
+            : "Trip saved on this device. If it doesn't sync now, reopen Momo when you're back online.";
+          void trySync();
+        } catch {
+          saveError = true;
+          status.textContent = "Couldn't save this trip on the device. Please try again.";
+        } finally {
+          button.disabled = false;
+        }
+      });
+    });
+    window.addEventListener("online", trySync);
+    window.addEventListener("pageshow", trySync);
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) void trySync();
+    });
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.addEventListener("message", (event) => {
+        if (event.data?.type === "trip-sync" && event.data.account === account) {
+          retryAt = Math.max(retryAt, event.data.result.retryAt || 0);
+          void showResult(event.data.result).catch(() => {});
+        }
+      });
+    }
+    setInterval(() => { if (!document.hidden) void trySync(); }, 30000);
+    void trySync();
+  };
+  void initialize();
+})();
+
+(() => {
   const login = document.querySelector("[data-passkey-login]");
   const register = document.querySelector("[data-passkey-register]");
   if (!login && !register) return;

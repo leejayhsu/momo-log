@@ -57,6 +57,9 @@ h1 { margin: .55rem 0; font-family: Georgia, "Times New Roman", serif; font-size
 .notification-panel [data-tui-switch-input] { display: none; }
 .trip-actions { width: min(1120px, 100%); display: grid; grid-template-columns: 1fr 1fr; gap: clamp(1rem, 2.5vw, 2rem); margin: 0 auto clamp(2.2rem, 5vh, 4rem); }
 .trip-actions form { min-width: 0; }
+.trip-sync { text-align: center; }
+.trip-sync a { text-decoration: underline; }
+.trip-sync [data-trip-status]:empty { display: none; }
 .trip-button { width: 100%; height: clamp(240px, 34vh, 350px); -webkit-tap-highlight-color: transparent; }
 .trip-button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible { outline: 4px solid #2e79a0; outline-offset: 4px; }
 .trip-button-poo { color: #fff9ed; background: var(--poo); }

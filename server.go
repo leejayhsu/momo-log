@@ -27,6 +27,7 @@ const maxLookbackDays = 366
 
 type tripStore interface {
 	Create(context.Context, bool, int64) (trips.Trip, error)
+	CreateFromDevice(context.Context, time.Time, bool, int64, string) (trips.Trip, bool, error)
 	Delete(context.Context, int64) (bool, error)
 	List(context.Context, time.Time, time.Time) ([]trips.Trip, error)
 	Ping(context.Context) error
@@ -73,7 +74,9 @@ func (a *app) routes() http.Handler {
 	mux.Handle("DELETE /api/v1/push-subscriptions", a.protected(http.HandlerFunc(a.deletePushSubscriptionAPI)))
 	mux.HandleFunc("GET /healthz", a.health)
 	mux.Handle("GET /components/{bundle}", components.ScriptsHandler())
-	mux.Handle("GET /sw.js", web.StaticHandler())
+	offlinePage, worker := web.OfflineHandlers()
+	mux.Handle("GET /offline", offlinePage)
+	mux.Handle("GET /sw.js", worker)
 	mux.Handle("GET /static/", http.StripPrefix("/static/", web.StaticHandler()))
 	return securityHeaders(recoverRequests(logRequests(mux)))
 }
@@ -98,7 +101,7 @@ func (a *app) home(w http.ResponseWriter, r *http.Request) {
 		a.renderError(w, r, http.StatusInternalServerError, "Could not load Momo's trips", "Please try again in a moment.")
 		return
 	}
-	data := web.HomePageData{Now: now.In(a.location), RecentTrips: presentTrips(items, a.location)}
+	data := web.HomePageData{AccountID: currentUser(r).ID, Now: now.In(a.location), RecentTrips: presentTrips(items, a.location)}
 	todayStart, _ := lookbackRange(now, 1, a.location)
 	for _, item := range items {
 		if item.OccurredAt.Before(todayStart) {
@@ -160,7 +163,10 @@ func (a *app) createTripAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 4<<10)
 	var input struct {
-		HasPoo *bool `json:"has_poo"`
+		HasPoo     *bool      `json:"has_poo"`
+		ClientID   string     `json:"client_id"`
+		OccurredAt *time.Time `json:"occurred_at"`
+		AccountID  string     `json:"account_id"`
 	}
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
@@ -172,6 +178,32 @@ func (a *app) createTripAPI(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusBadRequest, "invalid_body", "body must contain exactly one JSON object")
 		return
 	}
+	user := currentUser(r)
+	if input.ClientID != "" || input.OccurredAt != nil || input.AccountID != "" {
+		// The browser sends 16 random bytes in unpadded base64url.
+		key, err := base64.RawURLEncoding.Strict().DecodeString(input.ClientID)
+		if err != nil || len(key) != 16 || len(input.ClientID) != 22 ||
+			input.OccurredAt == nil || input.OccurredAt.IsZero() || input.AccountID == "" {
+			writeAPIError(w, http.StatusBadRequest, "invalid_device_trip", "a device trip requires client_id, occurred_at and account_id")
+			return
+		}
+		if input.AccountID != strconv.FormatInt(user.ID, 10) {
+			writeAPIError(w, http.StatusForbidden, "wrong_account", "sign in to the account that logged this trip")
+			return
+		}
+		item, created, err := a.store.CreateFromDevice(r.Context(), *input.OccurredAt, *input.HasPoo, user.ID, input.ClientID)
+		switch {
+		case err != nil:
+			writeAPIError(w, http.StatusInternalServerError, "internal_error", "trip could not be saved")
+		case !created:
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			item.Username = user.Username
+			a.notifyTrip(r.Context(), item)
+			writeJSON(w, http.StatusCreated, apiTrip(item))
+		}
+		return
+	}
 	item, err := a.createTrip(r.Context(), *input.HasPoo)
 	if err != nil {
 		writeAPIError(w, http.StatusInternalServerError, "internal_error", "trip could not be saved")
@@ -181,17 +213,20 @@ func (a *app) createTripAPI(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *app) createTrip(ctx context.Context, hasPoo bool) (trips.Trip, error) {
-	userID := int64(0)
-	if user, ok := ctx.Value(authUserKey{}).(*auth.User); ok {
-		userID = user.ID
+	user, _ := ctx.Value(authUserKey{}).(*auth.User)
+	if user == nil {
+		user = &auth.User{}
 	}
-	item, err := a.store.Create(ctx, hasPoo, userID)
+	item, err := a.store.Create(ctx, hasPoo, user.ID)
 	if err != nil {
 		return trips.Trip{}, err
 	}
-	if user, ok := ctx.Value(authUserKey{}).(*auth.User); ok {
-		item.Username = user.Username
-	}
+	item.Username = user.Username
+	a.notifyTrip(ctx, item)
+	return item, nil
+}
+
+func (a *app) notifyTrip(ctx context.Context, item trips.Trip) {
 	if a.push != nil {
 		pushCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 8*time.Second)
 		defer cancel()
@@ -199,7 +234,6 @@ func (a *app) createTrip(ctx context.Context, hasPoo bool) (trips.Trip, error) {
 			log.Printf("notify trip %d: %v", item.ID, err)
 		}
 	}
-	return item, nil
 }
 
 func (a *app) pushConfigAPI(w http.ResponseWriter, r *http.Request) {

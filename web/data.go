@@ -12,6 +12,7 @@ type Trip struct {
 
 // HomePageData contains everything needed to render the trip logger.
 type HomePageData struct {
+	AccountID      int64
 	Now            time.Time
 	TodayTrips     int
 	TodayPoos      int

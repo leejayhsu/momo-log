@@ -55,6 +55,12 @@ func (s *fakeStore) Create(_ context.Context, hasPoo bool, _ int64) (trips.Trip,
 	return trips.Trip{ID: int64(len(s.createdPoo)), OccurredAt: time.Date(2026, 8, 25, 18, 30, 0, 0, time.UTC), HasPoo: hasPoo}, nil
 }
 
+func (s *fakeStore) CreateFromDevice(ctx context.Context, at time.Time, hasPoo bool, userID int64, _ string) (trips.Trip, bool, error) {
+	item, err := s.Create(ctx, hasPoo, userID)
+	item.OccurredAt = at
+	return item, err == nil, err
+}
+
 func (s *fakeStore) List(_ context.Context, start, end time.Time) ([]trips.Trip, error) {
 	s.listStart, s.listEnd = start, end
 	return s.items, s.err
@@ -97,6 +103,47 @@ func TestCreateTripAPI(t *testing.T) {
 	}
 	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil || !body.HasPoo {
 		t.Fatalf("response body = %s, error = %v", response.Body.String(), err)
+	}
+}
+
+func TestDeviceTripSyncPreservesTimeAndAcknowledgesReplayAfterDelete(t *testing.T) {
+	db, err := store.Open(t.Context(), store.Config{Path: ":memory:"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	at := time.Date(2026, 8, 25, 12, 0, 0, 0, time.UTC)
+	a := testApp(db, time.UTC, at.Add(24*time.Hour))
+	push := &fakePush{}
+	a.push = push
+	handler := a.routes()
+	sync := func(account string) *httptest.ResponseRecorder {
+		payload := `{"has_poo":true,"client_id":"AAAAAAAAAAAAAAAAAAAAAA","occurred_at":"2026-08-25T12:00:00Z","account_id":"` + account + `"}`
+		request := httptest.NewRequest(http.MethodPost, "/api/v1/trips", strings.NewReader(payload))
+		request.Header.Set("Content-Type", "application/json")
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		return response
+	}
+	if response := sync("1"); response.Code != http.StatusForbidden {
+		t.Fatalf("wrong account: status %d, body %s", response.Code, response.Body.String())
+	}
+	if response := sync("0"); response.Code != http.StatusCreated {
+		t.Fatalf("first sync: status %d, body %s", response.Code, response.Body.String())
+	}
+	items, err := db.List(t.Context(), at, at.Add(time.Hour))
+	if err != nil || len(items) != 1 || !items[0].OccurredAt.Equal(at) || !items[0].HasPoo {
+		t.Fatalf("stored trips = %+v, err = %v", items, err)
+	}
+	if deleted, err := db.Delete(t.Context(), items[0].ID); !deleted || err != nil {
+		t.Fatalf("delete trip = %v, err = %v", deleted, err)
+	}
+	if response := sync("0"); response.Code != http.StatusNoContent {
+		t.Fatalf("replay: status %d, body %s", response.Code, response.Body.String())
+	}
+	items, err = db.List(t.Context(), at, at.Add(time.Hour))
+	if err != nil || len(items) != 0 || len(push.notified) != 1 {
+		t.Fatalf("after replay: stored trips = %+v, notifications = %+v, err = %v", items, push.notified, err)
 	}
 }
 

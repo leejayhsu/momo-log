@@ -1,13 +1,17 @@
 package web
 
 import (
+	"bytes"
+	"context"
 	"crypto/sha256"
 	"embed"
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 )
 
 // StaticFiles contains the web package's self-hosted assets.
@@ -16,6 +20,43 @@ import (
 var StaticFiles embed.FS
 
 var staticHashes sync.Map
+
+// OfflineHandlers publishes an account-free logger and versions its cache with
+// the rendered shell and the exact assets that the shell uses.
+func OfflineHandlers() (http.Handler, http.Handler) {
+	var page bytes.Buffer
+	if err := offlinePage().Render(context.Background(), &page); err != nil {
+		panic(err)
+	}
+	queue := staticURL("trip-queue.js")
+	assets := []string{
+		"/offline", queue, staticURL("app.js"), staticURL("app.css"), staticURL("shadcn.css"),
+		staticURL("manifest.webmanifest"), staticURL("apple-touch-icon.png"),
+		staticURL("animations/momo-poo-loop.webp"),
+	}
+	assetList, _ := json.Marshal(assets)
+	queueURL, _ := json.Marshal(queue)
+	script, err := StaticFiles.ReadFile("static/sw.js")
+	if err != nil {
+		panic(err)
+	}
+	hash := sha256.New()
+	hash.Write(page.Bytes())
+	hash.Write(assetList)
+	hash.Write(script)
+	worker := fmt.Sprintf("const offlineCache = 'momo-offline-%x';\nconst offlineAssets = %s;\nimportScripts(%s);\n%s",
+		hash.Sum(nil)[:8], assetList, queueURL, script)
+
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.Header().Set("Cache-Control", "no-cache")
+			http.ServeContent(w, r, "offline.html", time.Time{}, bytes.NewReader(page.Bytes()))
+		}), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+			w.Header().Set("Cache-Control", "no-cache")
+			http.ServeContent(w, r, "sw.js", time.Time{}, strings.NewReader(worker))
+		})
+}
 
 func staticURL(name string) string {
 	hash, err := staticHash(name)

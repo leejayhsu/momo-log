@@ -100,6 +100,11 @@ func (s *SQLite) migrate(ctx context.Context) error {
 		)`,
 		`CREATE INDEX IF NOT EXISTS trips_occurred_at_idx
 			ON trips (occurred_at_ms DESC, id DESC)`,
+		`CREATE TABLE IF NOT EXISTS trip_receipts (
+			user_id INTEGER NOT NULL,
+			client_id TEXT NOT NULL,
+			PRIMARY KEY (user_id, client_id)
+		)`,
 		`CREATE TABLE IF NOT EXISTS push_subscriptions (
 			endpoint TEXT PRIMARY KEY,
 			p256dh TEXT NOT NULL,
@@ -130,7 +135,7 @@ func (s *SQLite) migrate(ctx context.Context) error {
 			created_at_ms INTEGER NOT NULL
 		)`,
 		`CREATE INDEX IF NOT EXISTS auth_sessions_expiry_idx ON auth_sessions (expires_at_ms)`,
-		"PRAGMA user_version = 3",
+		"PRAGMA user_version = 4",
 	}
 	for _, statement := range statements {
 		if _, err := tx.ExecContext(ctx, statement); err != nil {
@@ -357,17 +362,47 @@ func (s *SQLite) Create(ctx context.Context, hasPoo bool, userID int64) (trips.T
 }
 
 func (s *SQLite) create(ctx context.Context, occurredAt time.Time, hasPoo bool, userID int64) (trips.Trip, error) {
+	return insertTrip(ctx, s.db, occurredAt, hasPoo, userID)
+}
+
+// CreateFromDevice records a trip at the time it was logged and acknowledges
+// retries even if the original trip has since been deleted.
+func (s *SQLite) CreateFromDevice(ctx context.Context, occurredAt time.Time, hasPoo bool, userID int64, clientID string) (trips.Trip, bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return trips.Trip{}, false, fmt.Errorf("store: begin device trip: %w", err)
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, `INSERT INTO trip_receipts (user_id, client_id)
+		VALUES (?, ?) ON CONFLICT DO NOTHING`, userID, clientID)
+	if err != nil {
+		return trips.Trip{}, false, fmt.Errorf("store: record trip receipt: %w", err)
+	}
+	rows, err := result.RowsAffected()
+	if err != nil || rows == 0 {
+		return trips.Trip{}, false, err
+	}
+	item, err := insertTrip(ctx, tx, occurredAt, hasPoo, userID)
+	if err != nil {
+		return trips.Trip{}, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return trips.Trip{}, false, fmt.Errorf("store: commit device trip: %w", err)
+	}
+	return item, true, nil
+}
+
+func insertTrip(ctx context.Context, db interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, occurredAt time.Time, hasPoo bool, userID int64) (trips.Trip, error) {
 	occurredAt = time.UnixMilli(occurredAt.UnixMilli()).UTC()
-	result, err := s.db.ExecContext(ctx,
-		"INSERT INTO trips (occurred_at_ms, has_poo, user_id) VALUES (?, ?, NULLIF(?, 0))",
+	var id int64
+	err := db.QueryRowContext(ctx,
+		"INSERT INTO trips (occurred_at_ms, has_poo, user_id) VALUES (?, ?, NULLIF(?, 0)) RETURNING id",
 		occurredAt.UnixMilli(), hasPoo, userID,
-	)
+	).Scan(&id)
 	if err != nil {
 		return trips.Trip{}, fmt.Errorf("store: create trip: %w", err)
-	}
-	id, err := result.LastInsertId()
-	if err != nil {
-		return trips.Trip{}, fmt.Errorf("store: get trip ID: %w", err)
 	}
 	return trips.Trip{ID: id, OccurredAt: occurredAt, HasPoo: hasPoo}, nil
 }

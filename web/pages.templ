@@ -31,7 +31,12 @@ templ layout(title string, activePath string) {
 			<link rel="apple-touch-icon" href={ staticURL("apple-touch-icon.png") }/>
 			<link rel="stylesheet" href={ staticURL("shadcn.css") }/>
 			<link rel="stylesheet" href={ staticURL("app.css") }/>
-			@components.Scripts()
+			if activePath != "/offline" {
+				@components.Scripts()
+			}
+			if activePath == "/" || activePath == "/offline" {
+				<script src={ staticURL("trip-queue.js") } defer></script>
+			}
 			<script src={ staticURL("app.js") } defer></script>
 		</head>
 		<body>
@@ -42,20 +47,24 @@ templ layout(title string, activePath string) {
 						@pawIcon()
 						<span><strong>Momo</strong><small>outdoor log</small></span>
 					</a>
-					<nav class="primary-nav" aria-label="Primary navigation">
-						<a href="/" class={ navClass(activePath == "/") } aria-current={ currentPage(activePath == "/") }>Logs</a>
-						<a href="/settings" class={ navClass(activePath == "/settings") + " nav-icon" } aria-current={ currentPage(activePath == "/settings") } aria-label="Settings" title="Settings">@settingsIcon()</a>
-						<form method="post" action="/logout" class="nav-signout">
-							<button type="submit" class="nav-link" aria-label="Sign out">Sign out</button>
-						</form>
-					</nav>
+					if activePath != "/offline" {
+						<nav class="primary-nav" aria-label="Primary navigation">
+							<a href="/" class={ navClass(activePath == "/") } aria-current={ currentPage(activePath == "/") }>Logs</a>
+							<a href="/settings" class={ navClass(activePath == "/settings") + " nav-icon" } aria-current={ currentPage(activePath == "/settings") } aria-label="Settings" title="Settings">@settingsIcon()</a>
+							<form method="post" action="/logout" class="nav-signout">
+								<button type="submit" class="nav-link" aria-label="Sign out">Sign out</button>
+							</form>
+						</nav>
+					}
 				</header>
 				<main id="main-content">
 					{ children... }
 				</main>
 				<footer class="site-footer"><span aria-hidden="true">MOMO / FIELD NOTES</span><span>Every outing counts.</span></footer>
 			</div>
-			@toast.Toaster()
+			if activePath != "/offline" {
+				@toast.Toaster()
+			}
 		</body>
 	</html>
 }
@@ -95,6 +104,7 @@ templ LoginPage(registrationEnabled bool) {
 			if registrationEnabled {
 				<p class="auth-secondary">Need an account? <a href="/register">Create one while registration is open</a>.</p>
 			}
+			<p class="auth-secondary" data-offline-link hidden><a href="/offline">Log a trip without signing in again</a></p>
 		</section>
 	}
 }
@@ -118,13 +128,7 @@ templ RegisterPage() {
 
 templ HomePage(data HomePageData) {
 	@layout("Log a trip | Momo", "/") {
-		<section class="hero" aria-labelledby="log-heading">
-			<h1 id="log-heading" class="sr-only">Log Momo's bathroom trip</h1>
-			<div class="hero-title" aria-hidden="true"><span>POOP</span><span>TIME</span></div>
-			<div class="hero-animation-crop" aria-hidden="true">
-				<img class="hero-animation" src={ staticURL("animations/momo-poo-loop.webp") } alt="" width="512" height="512"/>
-			</div>
-		</section>
+		@tripHero()
 		if data.SuccessMessage != "" {
 			@toast.Toast(toast.Props{
 				Title:       "Trip logged",
@@ -132,28 +136,7 @@ templ HomePage(data HomePageData) {
 				Type:        toast.TypeSuccess,
 			})
 		}
-		<section class="trip-actions" aria-label="Log Momo's bathroom trip">
-			<form method="post" action="/trips">
-				<input type="hidden" name="has_poo" value="true"/>
-				@button.Button(button.Props{
-					Type:       button.TypeSubmit,
-					Class:      "trip-button trip-button-poo",
-					Attributes: templpkg.Attributes{"aria-label": "Log a pee and poo trip"},
-				}) {
-					<span class="trip-icon" aria-hidden="true">@pooIcon()</span>
-				}
-			</form>
-			<form method="post" action="/trips">
-				<input type="hidden" name="has_poo" value="false"/>
-				@button.Button(button.Props{
-					Type:       button.TypeSubmit,
-					Class:      "trip-button trip-button-pee",
-					Attributes: templpkg.Attributes{"aria-label": "Log a pee-only trip"},
-				}) {
-					<span class="trip-icon" aria-hidden="true">@dropIcon()</span>
-				}
-			</form>
-		</section>
+		@tripActions(strconv.FormatInt(data.AccountID, 10))
 		<section class="home-grid" aria-label="Today's activity">
 			@card.Card() {
 				@card.Header() {
@@ -181,6 +164,56 @@ templ HomePage(data HomePageData) {
 			}
 		</section>
 	}
+}
+
+templ offlinePage() {
+	@layout("Log a trip offline | Momo", "/offline") {
+		@tripHero()
+		@tripActions("")
+		<p class="trip-sync">Trip history needs a connection. <a href="/">Back to logs</a></p>
+		<noscript><p class="trip-sync">Offline logging needs JavaScript.</p></noscript>
+	}
+}
+
+templ tripHero() {
+	<section class="hero" aria-labelledby="log-heading">
+		<h1 id="log-heading" class="sr-only">Log Momo's bathroom trip</h1>
+		<div class="hero-title" aria-hidden="true"><span>POOP</span><span>TIME</span></div>
+		<div class="hero-animation-crop" aria-hidden="true">
+			<img class="hero-animation" src={ staticURL("animations/momo-poo-loop.webp") } alt="" width="512" height="512"/>
+		</div>
+	</section>
+}
+
+templ tripActions(account string) {
+	<section class="trip-actions" aria-label="Log Momo's bathroom trip" data-trip-account={ account }>
+		<form method="post" action="/trips">
+			<input type="hidden" name="has_poo" value="true"/>
+			@button.Button(button.Props{
+				Type:       button.TypeSubmit,
+				Class:      "trip-button trip-button-poo",
+				Disabled:   account == "",
+				Attributes: templpkg.Attributes{"aria-label": "Log a pee and poo trip"},
+			}) {
+				<span class="trip-icon" aria-hidden="true">@pooIcon()</span>
+			}
+		</form>
+		<form method="post" action="/trips">
+			<input type="hidden" name="has_poo" value="false"/>
+			@button.Button(button.Props{
+				Type:       button.TypeSubmit,
+				Class:      "trip-button trip-button-pee",
+				Disabled:   account == "",
+				Attributes: templpkg.Attributes{"aria-label": "Log a pee-only trip"},
+			}) {
+				<span class="trip-icon" aria-hidden="true">@dropIcon()</span>
+			}
+		</form>
+	</section>
+	<div class="trip-sync">
+		<p role="status" data-trip-status></p>
+		<a href="/login" data-trip-signin hidden>Sign in to sync</a>
+	</div>
 }
 
 templ SettingsPage(username string) {

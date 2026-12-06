@@ -51,6 +51,12 @@ Web Push does not work from a normal Safari tab or over a plain LAN HTTP URL. Us
 
 The application generates its VAPID identity on first startup and stores it in the SQLite database. Keep the existing data-volume backup to retain notification subscriptions and identity; replacing the database requires each iPhone to enable notifications again.
 
+## Offline logging
+
+Open Momo and sign in online once on each phone or browser you use. If you use the Home Screen app, open it there while online. The pee and poo buttons then work without a connection. A trip marked **saved on this device** is queued with the time you logged it; **all trips synced** means the server received it. Trip history requires a connection.
+
+Chrome on Android and other browsers with Background Sync can upload queued trips after reconnecting even if Momo is closed. On iPhone, open Momo again once you have a connection to sync. If your session expired, sign back in with the same account. Queued trips stay on the device until the server acknowledges them or the browser's site data is removed.
+
 ## API
 
 Create a trip that included a poo:
